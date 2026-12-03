@@ -1,0 +1,81 @@
+# Producción en la EC2: cuatro contenedores (frontend, backend, nginx, certbot).
+# La base de datos PostgreSQL es un servicio EXTERNO (Supabase), fuera de la EC2.
+#
+# Uso:  cp .env.example .env   (editar)   →   ./init-letsencrypt.sh   →   docker compose up -d
+#
+# Estructura esperada en la EC2:
+#   proyecto/
+#     backend/    (repositorio del backend)
+#     frontend/   (repositorio del frontend)
+#     deploy/     (esta carpeta)
+
+services:
+  frontend:
+    build:
+      context: ../frontend
+      args:
+        # Vite incrusta estas variables al compilar la imagen
+        VITE_API_URL: ${VITE_API_URL}
+        VITE_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
+    restart: unless-stopped
+    networks: [web]
+    # Sin "ports": solo Nginx puede llegar a este contenedor, por la red interna
+
+  backend:
+    build:
+      context: ../backend
+    restart: unless-stopped
+    environment:
+      PORT: 8001
+      DATABASE_URL: ${DATABASE_URL}
+      DATABASE_SSL: "true"
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRES_IN: 8h
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
+      CORS_ORIGINS: ${CORS_ORIGINS}
+      ADMIN_NUMERO: ${ADMIN_NUMERO}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      APP_TIMEZONE: America/Mexico_City
+    networks: [web]
+    # Sin "ports": el backend escucha en backend:8001 solo dentro de la red de Docker
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on: [frontend, backend]
+    ports:
+      - "80:80"     # Solo Nginx publica puertos hacia el exterior
+      - "443:443"
+    volumes:
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - certbot-conf:/etc/letsencrypt:ro      # certificados (volumen compartido con certbot)
+      - certbot-www:/var/www/certbot:ro       # reto HTTP-01 de Let's Encrypt
+    networks: [web]
+    # Recarga Nginx cada 6 h para tomar los certificados renovados
+    command: >
+      /bin/sh -c 'while :; do sleep 6h & wait $${!}; nginx -s reload; done &
+      nginx -g "daemon off;"'
+
+  certbot:
+    image: certbot/certbot:latest
+    restart: unless-stopped
+    volumes:
+      - certbot-conf:/etc/letsencrypt
+      - certbot-www:/var/www/certbot
+    networks: [web]
+    # Revisa la renovación cada 12 h
+    entrypoint: >
+      /bin/sh -c 'trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot; sleep 12h & wait $${!}; done;'
+
+networks:
+  web:
+
+volumes:
+  certbot-conf:
+  certbot-www:

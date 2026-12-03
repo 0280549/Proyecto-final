@@ -1,0 +1,59 @@
+# Desarrollo local: PostgreSQL en contenedor (con volumen persistente) + backend + frontend.
+# Sin Nginx ni Let's Encrypt (no hace falta HTTPS en tu computadora).
+#
+#   docker compose -f docker-compose.dev.yml up --build
+#   Frontend: http://localhost:8080     Backend: http://localhost:8001     Postgres: localhost:5432
+#
+# Al crearse la BD por primera vez se cargan db/schema.sql y la migración 001
+# (ver db/dev-init/00-init.sql). Para empezar de cero:  docker compose -f docker-compose.dev.yml down -v
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: bic
+      POSTGRES_PASSWORD: bic
+      POSTGRES_DB: bic
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data                 # volumen: los datos sobreviven a recrear el contenedor
+      - ../db:/schema:ro                                # schema.sql y migraciones
+      - ../db/dev-init:/docker-entrypoint-initdb.d:ro   # se ejecutan solo la primera vez
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bic -d bic"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ../backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: 8001
+      DATABASE_URL: postgresql://bic:bic@postgres:5432/bic
+      DATABASE_SSL: "false"
+      JWT_SECRET: clave-solo-para-desarrollo
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      CORS_ORIGINS: http://localhost:8080,http://localhost:5173
+      ADMIN_NUMERO: "1"
+      ADMIN_PASSWORD: admin123
+    ports:
+      - "8001:8001"
+
+  frontend:
+    build:
+      context: ../frontend
+      args:
+        VITE_API_URL: http://localhost:8001
+        VITE_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+
+volumes:
+  pgdata:
