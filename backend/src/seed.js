@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
 import { config } from './config.js';
 import { query } from './db.js';
@@ -23,19 +25,28 @@ export async function seedAdmin() {
   if (res.rowCount) console.log(`[seed] Administrador inicial creado (empleado ${numero})`);
 }
 
-/** Avisa si falta aplicar la migración 001 (el avance contaría etiquetas eliminadas). */
-export async function checkMigration() {
-  try {
-    const { rows } = await query(
-      `SELECT pg_get_functiondef('public.recalcular_estatus(integer)'::regprocedure) AS def`
+const MIGRACION_001 = fileURLToPath(
+  new URL('./migrations/001_etiquetas_eliminadas_no_cuentan.sql', import.meta.url)
+);
+
+/**
+ * Comprueba que exista el esquema (db/schema.sql) y aplica la migración 001 si falta.
+ * La migración es idempotente; se detecta revisando si recalcular_estatus() ya filtra "eliminada".
+ * Es la misma que db/migrations/001_etiquetas_eliminadas_no_cuentan.sql.
+ */
+export async function applyMigrations() {
+  const { rows } = await query(`SELECT to_regclass('public.pedido') AS t`);
+  if (!rows[0].t) {
+    throw new Error(
+      'La base de datos no tiene las tablas del sistema. Ejecuta primero db/schema.sql en Supabase.'
     );
-    if (!/eliminada/.test(rows[0].def)) {
-      console.warn(
-        '[db] AVISO: falta aplicar db/migrations/001_etiquetas_eliminadas_no_cuentan.sql. ' +
-          'Sin ella, las etiquetas eliminadas siguen contando para el avance del pedido.'
-      );
-    }
-  } catch (err) {
-    console.warn('[db] No se pudo verificar la migración:', err.message);
   }
+  const def = await query(
+    `SELECT pg_get_functiondef('public.recalcular_estatus(integer)'::regprocedure) AS def`
+  );
+  if (/eliminada/.test(def.rows[0].def)) return;
+
+  console.log('[db] Aplicando migración 001 (las etiquetas eliminadas no cuentan)...');
+  await query(await readFile(MIGRACION_001, 'utf8'));
+  console.log('[db] Migración 001 aplicada');
 }

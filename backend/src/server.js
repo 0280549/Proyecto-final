@@ -1,12 +1,12 @@
 import { config, validateConfig } from './config.js';
 import { pool } from './db.js';
 import { createApp } from './app.js';
-import { checkMigration, seedAdmin } from './seed.js';
+import { applyMigrations, seedAdmin } from './seed.js';
 
 validateConfig();
 
+await applyMigrations();
 await seedAdmin();
-await checkMigration();
 
 const app = createApp();
 const server = app.listen(config.port, () => {

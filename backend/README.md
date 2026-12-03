@@ -6,7 +6,7 @@ Genera las etiquetas en PDF (430 × 300 px) y los reportes en Excel.
 ## Requisitos
 
 - Node.js 20 o superior
-- Una base PostgreSQL con `db/schema.sql` **y** `db/migrations/001_…sql` ya aplicados (ver el README de la raíz)
+- Una base PostgreSQL con `db/schema.sql` ya aplicado (la migración 001 la aplica el backend al arrancar)
 
 ## Correr en local (sin Docker)
 
@@ -22,7 +22,7 @@ y usa `DATABASE_URL=postgresql://bic:bic@localhost:5432/bic` con `DATABASE_SSL=f
 
 Al arrancar, el backend crea el **administrador inicial** con `ADMIN_NUMERO` y `ADMIN_PASSWORD`
 (la contraseña se guarda cifrada con bcrypt; después se cambia desde la pantalla Empleados).
-Si falta aplicar la migración 001 lo avisa en la consola.
+Si falta la migración 001 la aplica solo (`src/migrations/`), y si la BD no tiene las tablas de `schema.sql` se detiene con un mensaje claro.
 
 ## Variables de entorno
 

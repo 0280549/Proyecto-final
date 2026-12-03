@@ -1,29 +1,21 @@
 # Producción en la EC2: cuatro contenedores (frontend, backend, nginx, certbot).
 # La base de datos PostgreSQL es un servicio EXTERNO (Supabase), fuera de la EC2.
 #
-# Uso:  cp .env.example .env   (editar)   →   ./init-letsencrypt.sh   →   docker compose up -d
+# Las imágenes del frontend y del backend NO se construyen en la EC2 (una t3.micro tiene 1 GB de RAM):
+# las construye GitHub Actions y las publica en GitHub Container Registry (ghcr.io).
+# En la EC2 solo se descargan:  docker compose pull  →  docker compose up -d
 #
-# Estructura esperada en la EC2:
-#   proyecto/
-#     backend/    (repositorio del backend)
-#     frontend/   (repositorio del frontend)
-#     deploy/     (esta carpeta)
+# Las variables (${...}) vienen de deploy/.env, que el workflow genera a partir de los Secrets de GitHub.
 
 services:
   frontend:
-    build:
-      context: ../frontend
-      args:
-        # Vite incrusta estas variables al compilar la imagen
-        VITE_API_URL: ${VITE_API_URL}
-        VITE_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
+    image: ${IMAGE_PREFIX}-frontend:latest
     restart: unless-stopped
     networks: [web]
     # Sin "ports": solo Nginx puede llegar a este contenedor, por la red interna
 
   backend:
-    build:
-      context: ../backend
+    image: ${IMAGE_PREFIX}-backend:latest
     restart: unless-stopped
     environment:
       PORT: 8001

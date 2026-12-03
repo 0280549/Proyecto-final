@@ -12,8 +12,8 @@ proyecto/
   TEMAS_DEFENSA.md   guía para explicar los temas del profesor
 ```
 
-Los dos repositorios de entrega son `backend/` y `frontend/` (cada uno con su README y su Dockerfile);
-`deploy/` y `db/` acompañan al despliegue.
+Todo vive en un solo repositorio (`0280549/Proyecto-final`). Cada `git push` a `master` despliega solo en la EC2
+mediante `.github/workflows/deploy.yml` (ver `deploy/README.md`).
 
 ## Arranque rápido en local (Docker)
 
@@ -28,8 +28,8 @@ Abre http://localhost:8080 e inicia sesión con el empleado `1` y la contraseña
 ## Base de datos
 
 - `db/schema.sql` es la fuente de verdad y **no se modificó**.
-- `db/migrations/001_etiquetas_eliminadas_no_cuentan.sql` es un parche aparte que hay que ejecutar **una vez** en la
-  base (Supabase) después del schema.
+- `db/migrations/001_etiquetas_eliminadas_no_cuentan.sql` es un parche aparte. El backend lo aplica solo al arrancar
+  si todavía falta (copia en `backend/src/migrations/`); también se puede ejecutar a mano en Supabase.
 
 **Por qué existe la migración.** En `schema.sql`, las funciones `recalcular_estatus()` y `validar_etiqueta()` y la vista
 `pedido_avance` cuentan todas las etiquetas de un pedido, también las eliminadas lógicamente, y el trigger de estatus no se

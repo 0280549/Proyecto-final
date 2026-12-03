@@ -1,90 +1,108 @@
 # Despliegue — AWS EC2 + Docker Compose + Cloudflare
 
 ```
-Navegador ──HTTPS──► Cloudflare (DNS) ──► IP elástica de la EC2
-                                           │
-                              ┌────────────▼─────────────┐
-                              │ Nginx (80/443)           │ ← único que publica puertos
-                              │  aym-fe → frontend:80    │
-                              │  aym-be → backend:8001   │
-                              └──────┬───────────┬───────┘
-                                     │ red interna de Docker
-                              frontend (estáticos)   backend (Express) ──SSL──► PostgreSQL externo (Supabase)
-                              certbot (renueva certificados)
+git push (master)
+   │
+   ▼
+GitHub Actions ── construye imágenes ──► ghcr.io (GitHub Container Registry)
+   │
+   └─ SSH ──► EC2 13.185.122.84  (deploy/remote-deploy.sh)
+                 │  instala Docker y swap (1ª vez), pide certificados (1ª vez),
+                 │  docker compose pull && up -d
+                 ▼
+   ┌────────────────────────────┐
+   │ Nginx (80/443)             │ ← único que publica puertos
+   │  aym-fe → frontend:80      │
+   │  aym-be → backend:8001     │
+   └──────┬───────────────┬─────┘
+       frontend        backend ──SSL──► PostgreSQL en Supabase
+       certbot (renueva certificados)
 ```
 
 Cuatro contenedores en producción: **frontend, backend, nginx, certbot**. La base de datos NO está en la EC2.
+Las imágenes se construyen en GitHub, no en la EC2: una t3.micro (1 GB de RAM) se queda corta para compilar el frontend.
 
-## 1. Base de datos (Supabase)
+## Preparación (una sola vez)
 
-1. En el **SQL Editor** de Supabase ejecuta `db/schema.sql` (ya lo tienes creado).
-2. Ejecuta después `db/migrations/001_etiquetas_eliminadas_no_cuentan.sql` (corrige que las etiquetas eliminadas
-   cuenten para el avance; el backend avisa en su log si falta).
-3. Copia la cadena de conexión (*Project Settings → Database → Connection string*) para `DATABASE_URL`.
+### 1. Supabase
+1. En el **SQL Editor** ejecuta `db/schema.sql`.
+2. La migración `db/migrations/001_…sql` **ya no hace falta correrla a mano**: el backend la aplica solo al arrancar
+   (si falta). Si el esquema no existe, el backend se detiene con el mensaje «Ejecuta primero db/schema.sql».
+3. Copia la cadena de conexión del **Session pooler** (*Connect → Session pooler*, puerto 5432). No uses la
+   *Direct connection*: solo funciona por IPv6 y la EC2 no tiene IPv6.
 
-## 2. EC2
+### 2. EC2
+- IP elástica: `13.185.122.84` (us-east-2).
+- Grupo de seguridad, reglas de entrada: **22** (SSH), **80** y **443** abiertos a `0.0.0.0/0`.
+  El 22 debe estar abierto porque GitHub Actions entra desde IPs que cambian; la entrada solo es posible con tu `.pem`.
+- No hay que instalar nada: el primer despliegue instala Docker y crea 2 GB de swap.
 
-1. Lanza una instancia (Ubuntu 22.04/24.04, `t3.small` o mayor). Asígnale una **IP elástica**.
-2. Grupo de seguridad: entrada TCP **22** (solo tu IP), **80** y **443** (0.0.0.0/0). No abras el 8001.
-3. Instala Docker y el plugin de Compose:
-   ```bash
-   curl -fsSL https://get.docker.com | sudo sh
-   sudo usermod -aG docker $USER   # vuelve a entrar por SSH
-   ```
-4. Clona los repositorios con esta estructura:
-   ```
-   proyecto/
-     backend/   frontend/   deploy/
-   ```
+### 3. Cloudflare
+En el DNS de `jorgeup.fun`, dos registros **A** hacia la IP elástica:
 
-## 3. Cloudflare (dominio → IP)
+| Tipo | Nombre | Contenido |
+|---|---|---|
+| A | `aym-fe` | `13.185.122.84` |
+| A | `aym-be` | `13.185.122.84` |
 
-En el DNS de `jorgeup.fun` crea **dos registros tipo A** hacia la IP elástica de la EC2:
+Funciona con el proxy apagado (nube gris) o encendido (nube naranja):
+- **Nube gris:** `nslookup` muestra `13.185.122.84`. Es lo más simple y el despliegue verifica que apunte a la EC2.
+- **Nube naranja:** `nslookup` muestra IPs de Cloudflare (104.21.x.x, 172.67.x.x) porque oculta la IP real; es normal.
+  El despliegue lo detecta y no puede verificar la IP. Nginx atiende el reto de Let's Encrypt en 80 y 443, y en modo
+  SSL *Flexible* no redirige (evita el bucle de redirecciones). Lo recomendable es el modo **Full** o **Full (strict)**.
+  Cloudflare no altera los encabezados CORS que manda el backend.
 
-| Tipo | Nombre | Contenido | Proxy |
-|---|---|---|---|
-| A | `aym-fe` | IP elástica | **Solo DNS** (nube gris) al principio |
-| A | `aym-be` | IP elástica | **Solo DNS** (nube gris) al principio |
+### 4. Secrets de GitHub
+En el repositorio: *Settings → Secrets and variables → Actions → New repository secret*.
 
-Con la nube gris Cloudflare solo resuelve el nombre y no toca las peticiones: es lo más sencillo para que Let's Encrypt
-valide el dominio y para que **Cloudflare no modifique ni elimine los encabezados CORS**. Si luego activas el proxy
-(nube naranja), pon *SSL/TLS → Full (strict)* y no crees reglas que cambien encabezados `Access-Control-*`.
+| Secret | Valor |
+|---|---|
+| `EC2_HOST` | `13.185.122.84` |
+| `EC2_USER` | `ubuntu` (AMI Ubuntu) o `ec2-user` (Amazon Linux) |
+| `EC2_SSH_KEY` | Contenido completo del `.pem` (desde `-----BEGIN` hasta `-----END … KEY-----`) |
+| `DATABASE_URL` | Cadena del Session pooler de Supabase, con tu contraseña puesta |
+| `JWT_SECRET` | Texto aleatorio largo (ver abajo) |
+| `ADMIN_NUMERO` | Número de empleado del administrador inicial, p. ej. `1` |
+| `ADMIN_PASSWORD` | Su contraseña inicial (cámbiala luego en Empleados) |
+| `LETSENCRYPT_EMAIL` | Tu correo (avisos de caducidad de certificados) |
+| `GOOGLE_CLIENT_ID` | *Opcional.* ID de cliente OAuth; sin él no aparece el botón de Google |
 
-## 4. Configuración y arranque
+Generar `JWT_SECRET` en PowerShell:
+```powershell
+$b = New-Object byte[] 48; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)
+```
+Evita comillas simples (`'`) dentro de los valores.
+
+## Desplegar
+
+Haz `git push` a `master` (o en GitHub: *Actions → Desplegar en AWS EC2 → Run workflow*). El workflow
+`.github/workflows/deploy.yml`:
+
+1. Construye las imágenes del backend y del frontend y las sube a `ghcr.io/0280549/proyecto-final-*`.
+2. Genera `deploy/.env` con los Secrets y copia la carpeta `deploy/` a `~/bic/deploy` en la EC2.
+3. Ejecuta `remote-deploy.sh` en la EC2: Docker y swap (1ª vez) → `docker compose pull` → certificados de Let's Encrypt
+   (1ª vez) → `docker compose up -d` → espera a que el backend responda.
+4. Comprueba `https://aym-be.jorgeup.fun/health` y `https://aym-fe.jorgeup.fun`.
+
+El primer despliegue tarda unos 5–8 minutos; los siguientes, 2–3.
+
+## Operación en la EC2
 
 ```bash
-cd proyecto/deploy
-cp .env.example .env
-nano .env                # DATABASE_URL, JWT_SECRET, ADMIN_*, GOOGLE_CLIENT_ID, LETSENCRYPT_EMAIL…
-chmod +x init-letsencrypt.sh
-STAGING=1 ./init-letsencrypt.sh   # prueba con certificados de staging (no gasta el límite)
-./init-letsencrypt.sh             # certificados reales
-docker compose up -d
+ssh -i tu-llave.pem ubuntu@13.185.122.84
+cd ~/bic/deploy
+docker compose ps                  # estado (usa "sudo docker" si aún no reconectaste tras el 1er despliegue)
+docker compose logs -f backend     # logs
 ```
 
-Comprueba:
-- `https://aym-be.jorgeup.fun/health` → `{"ok":true}`
-- `https://aym-fe.jorgeup.fun` → pantalla de inicio de sesión
-
-## 5. Operación
-
-```bash
-docker compose ps                     # estado
-docker compose logs -f backend        # logs
-docker compose up -d --build          # actualizar tras un git pull
-```
-
-Los certificados se renuevan solos (certbot cada 12 h; Nginx se recarga cada 6 h). Se guardan en el volumen `certbot-conf`.
+Los certificados se renuevan solos (certbot cada 12 h; Nginx se recarga cada 6 h).
 
 ## CORS (cómo queda coordinado)
 
-1. **Express** (`backend/src/app.js`) es el único que agrega `Access-Control-*`, y solo para los orígenes de `CORS_ORIGINS`
-   (`https://aym-fe.jorgeup.fun`).
-2. **Nginx** (`nginx/conf.d/default.conf`) enruta `aym-be` al backend y deja pasar las peticiones preflight `OPTIONS`
-   sin responderlas ni agregar encabezados.
-3. **Cloudflare** solo resuelve DNS (o, con proxy, no se configuran reglas que alteren esos encabezados).
+1. **Express** (`backend/src/app.js`) es el único que agrega `Access-Control-*`, solo para `https://aym-fe.jorgeup.fun`.
+2. **Nginx** (`nginx/conf.d/default.conf`) enruta `aym-be` al backend y deja pasar las preflight `OPTIONS` sin tocarlas.
+3. **Cloudflare** solo resuelve DNS (nube gris).
 
-Prueba rápida de la preflight:
 ```bash
 curl -i -X OPTIONS https://aym-be.jorgeup.fun/api/auth/login \
   -H "Origin: https://aym-fe.jorgeup.fun" \
@@ -93,13 +111,22 @@ curl -i -X OPTIONS https://aym-be.jorgeup.fun/api/auth/login \
 # → 204 con access-control-allow-origin: https://aym-fe.jorgeup.fun
 ```
 
+## Problemas comunes
+
+| Síntoma en Actions | Causa |
+|---|---|
+| «Faltan estos Secrets» | Falta algún Secret de la tabla |
+| `Permission denied (publickey)` | `EC2_USER` o `EC2_SSH_KEY` incorrectos |
+| `Connection timed out` en SSH | El puerto 22 no está abierto en el grupo de seguridad |
+| «aym-… no existe en el DNS» | Faltan los registros A en Cloudflare |
+| Error de Let's Encrypt con nube naranja | Pide al dueño del dominio desactivar *Always Use HTTPS* o poner la nube gris mientras se emite el certificado |
+| `ERR_TOO_MANY_REDIRECTS` | Modo SSL de Cloudflare raro; usar *Full* |
+| «Ejecuta primero db/schema.sql» | La BD de Supabase está vacía |
+| El backend no responde / `ENETUNREACH` | `DATABASE_URL` es la Direct connection (IPv6); usa la del Session pooler |
+
 ## Desarrollo local
 
 ```bash
 docker compose -f docker-compose.dev.yml up --build
-# frontend http://localhost:8080 · backend http://localhost:8001 · postgres localhost:5432
-# usuario inicial: 1 / admin123
+# frontend http://localhost:8080 · backend http://localhost:8001 · usuario 1 / admin123
 ```
-
-Este compose agrega un contenedor de **PostgreSQL con volumen persistente** (`pgdata`) y carga `schema.sql` y la
-migración la primera vez. Para empezar de cero: `docker compose -f docker-compose.dev.yml down -v`.
