@@ -44,6 +44,15 @@ if ! swapon --show | grep -q .; then
   grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
 fi
 
+# Ante cualquier error, mostrar el estado y los logs para poder diagnosticar desde Actions
+diagnostico() {
+  echo "================ DIAGNÓSTICO ================"
+  $DOCKER compose ps -a || true
+  echo "---- backend ----";  $DOCKER compose logs --tail=40 backend || true
+  echo "---- nginx ----";    $DOCKER compose logs --tail=20 nginx || true
+}
+trap 'diagnostico' ERR
+
 # ---- 3. Descargar las imágenes nuevas ----
 read -r GHCR_TOKEN || true
 if [ -n "${GHCR_TOKEN:-}" ]; then
@@ -76,6 +85,6 @@ for _ in $(seq 1 30); do
   fi
   sleep 3
 done
-echo "ERROR: el backend no respondió. Últimas líneas de su log:"
-$DOCKER compose logs --tail=40 backend
+echo "ERROR: el backend no respondió."
+diagnostico
 exit 1

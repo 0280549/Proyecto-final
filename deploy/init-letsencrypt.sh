@@ -47,6 +47,23 @@ done
 echo "### Arrancando Nginx (y sus dependencias)..."
 $DC up -d --force-recreate nginx
 
+# Let's Encrypt permite solo 5 validaciones fallidas por hora y subdominio:
+# antes de pedir, comprobar que el reto llega a ESTE Nginx (debe responder 404, no 5xx).
+for d in "${DOMAINS[@]}"; do
+  ok=""
+  for _ in $(seq 1 20); do
+    code="$(curl -s -o /dev/null -w '%{http_code}' "http://$d/.well-known/acme-challenge/comprobacion" || true)"
+    if [ "$code" = "404" ]; then ok=1; break; fi
+    sleep 3
+  done
+  if [ -z "$ok" ]; then
+    echo "ERROR: http://$d/.well-known/acme-challenge/ responde $code en vez de 404."
+    echo "El dominio no está llegando a este Nginx; no se pide el certificado para no gastar intentos."
+    exit 1
+  fi
+  echo "$d llega a este servidor (404 de prueba): OK"
+done
+
 for d in "${DOMAINS[@]}"; do
   echo "### Borrando el temporal de $d y pidiendo el certificado real"
   $DC run --rm --entrypoint "sh -c \"\
